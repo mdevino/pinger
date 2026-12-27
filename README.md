@@ -27,12 +27,10 @@ To cross-compile the Windows binary from Linux/WSL: `cargo xwin build --release 
 pinger monitor
 ```
 
-On Windows, the first run detects your router and your ISP's first router, adds `1.1.1.1` (Cloudflare's DNS) and `8.8.8.8` (Google's DNS), and saves
+The first run detects your router and your ISP's first router, adds `1.1.1.1` (Cloudflare's DNS) and `8.8.8.8` (Google's DNS), and saves
 the setup to `pinger.toml` in the current folder. Later runs in that folder continue with the same setup. If
 something can't be detected, it monitors the rest, saves nothing and tries again on the next run. This normally takes a few seconds, but during an outage it keeps
 trying for about a minute.
-
-On Linux there is no detection yet: without targets it probes only `1.1.1.1` and `8.8.8.8`, and saves nothing.
 
 To choose the targets yourself, give them on the first run, which saves them the same way:
 
@@ -149,4 +147,4 @@ figures stay defensible.
 ## Roadmap
 
 - Live dashboard on localhost, reusing the report page.
-- Gateway and ISP detection on Linux, traceroute snapshot when an outage starts, IPv6 ICMP.
+- Traceroute snapshot when an outage starts, IPv6 ICMP.

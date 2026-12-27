@@ -1,28 +1,26 @@
 //! Finds the home gateway and the ISP's first router the way `tracert` does:
 //! pings that expire after 1, 2, 3... hops make each router on the way reveal
-//! its address. Windows only for now.
+//! its address.
 
 use std::net::Ipv4Addr;
+use std::time::{Duration, Instant};
+
+use crate::probe;
 
 /// Whether `detect` works on this platform.
-pub const SUPPORTED: bool = cfg!(windows);
+pub const SUPPORTED: bool = cfg!(any(windows, target_os = "linux"));
 
 /// The trace goes towards this address, but never needs to get there.
-#[cfg(windows)]
 const TRACE_TO: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
 
 /// Everything is tried this many times, and must work in most of them.
-#[cfg(any(windows, test))]
 const ROUNDS: usize = 5;
 
-#[cfg(windows)]
-const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1);
+const TIMEOUT: Duration = Duration::from_secs(1);
 
-#[cfg(windows)]
-const RETRY_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+const RETRY_FOR: Duration = Duration::from_secs(60);
 
 /// Routers further away than this may well belong to another network than the ISP's.
-#[cfg(windows)]
 const MAX_HOPS: u8 = 6;
 
 /// What was found. Both addresses answer normal pings.
@@ -35,18 +33,15 @@ pub struct Detected {
 /// Takes several seconds, or over a minute if the ISP can't be reached. Finds
 /// nothing on platforms that aren't `SUPPORTED`.
 pub fn detect() -> Detected {
-    #[cfg(windows)]
-    {
-        let start = std::time::Instant::now();
-        retry(|| choose(&trace(), count_replies), || start.elapsed() < RETRY_FOR)
+    if !SUPPORTED {
+        return Detected::default();
     }
-    #[cfg(not(windows))]
-    Detected::default()
+    let start = Instant::now();
+    retry(|| choose(&trace(), count_replies), || start.elapsed() < RETRY_FOR)
 }
 
 /// Repeats while the ISP is missing, to get past an outage. A missing gateway
 /// alone is no reason to: it is one hop away, so it just doesn't answer.
-#[cfg(any(windows, test))]
 fn retry(mut attempt: impl FnMut() -> Detected, mut may_retry: impl FnMut() -> bool) -> Detected {
     let mut found = attempt();
     while found.isp.is_none() && may_retry() {
@@ -64,7 +59,6 @@ fn retry(mut attempt: impl FnMut() -> Detected, mut may_retry: impl FnMut() -> b
 /// with each other under the same conditions, and nothing is picked on thin
 /// evidence: skipping the right router because of a lost packet would save the
 /// wrong one for good.
-#[cfg(any(windows, test))]
 fn choose(rounds: &[Vec<Option<Ipv4Addr>>], count_replies: impl FnOnce(&[Ipv4Addr]) -> Vec<usize>) -> Detected {
     const MOST: usize = ROUNDS / 2 + 1;
     // Same rule as the report, so that it classifies both the way they were detected.
@@ -101,7 +95,6 @@ fn choose(rounds: &[Vec<Option<Ipv4Addr>>], count_replies: impl FnOnce(&[Ipv4Add
 }
 
 /// Runs `f` for all items at the same time.
-#[cfg(windows)]
 fn in_parallel<T: Copy + Send, R: Send>(items: &[T], f: impl Fn(T) -> R + Sync) -> Vec<R> {
     std::thread::scope(|scope| {
         let f = &f;
@@ -110,23 +103,20 @@ fn in_parallel<T: Copy + Send, R: Send>(items: &[T], f: impl Fn(T) -> R + Sync) 
     })
 }
 
-#[cfg(windows)]
 fn trace() -> Vec<Vec<Option<Ipv4Addr>>> {
     let ttls: Vec<u8> = (1..=MAX_HOPS).collect();
-    (0..ROUNDS).map(|_| in_parallel(&ttls, |ttl| crate::probe::trace_hop(TRACE_TO, ttl, TIMEOUT))).collect()
+    (0..ROUNDS).map(|_| in_parallel(&ttls, |ttl| probe::trace_hop(TRACE_TO, ttl, TIMEOUT))).collect()
 }
 
-#[cfg(windows)]
 fn count_replies(routers: &[Ipv4Addr]) -> Vec<usize> {
     let mut replies = vec![0; routers.len()];
     for round in 0..ROUNDS {
         // Spread out, so that a short dropout can't affect every round.
         if round > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(300));
+            std::thread::sleep(Duration::from_millis(300));
         }
-        let answered = in_parallel(routers, |ip| {
-            crate::probe::icmp(ip).is_ok_and(|mut prober| !prober.probe(0, TIMEOUT).is_loss())
-        });
+        let answered =
+            in_parallel(routers, |ip| probe::icmp(ip).is_ok_and(|mut prober| !prober.probe(0, TIMEOUT).is_loss()));
         replies.iter_mut().zip(answered).for_each(|(count, ok)| *count += usize::from(ok));
     }
     replies

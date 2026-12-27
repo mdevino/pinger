@@ -14,12 +14,12 @@ use crate::sample::Outcome;
 
 pub struct IcmpProber {
     // A UdpSocket is only a convenient safe wrapper for send_to/recv_from on the ICMP socket.
-    socket: UdpSocket,
-    dest: SocketAddr,
-    id: u16,
+    pub(super) socket: UdpSocket,
+    pub(super) dest: SocketAddr,
+    pub(super) id: u16,
     /// Linux datagram sockets rewrite the identifier and filter replies
     /// themselves; everywhere else we must match it.
-    check_id: bool,
+    pub(super) check_id: bool,
     buf: Box<[u8; 2048]>,
 }
 

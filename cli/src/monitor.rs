@@ -24,8 +24,8 @@ use crate::term::Printer;
 pub struct MonitorArgs {
     /// Targets to probe: [NAME=]HOST for ICMP ping, or [NAME=]tcp://HOST:PORT for
     /// TCP connect time. Defaults to those in
-    /// pinger.toml. Without that file: cloudflare=1.1.1.1, google=8.8.8.8 and, on
-    /// Windows, your gateway and your ISP's first router, detected automatically.
+    /// pinger.toml. Without that file: cloudflare=1.1.1.1, google=8.8.8.8,
+    /// your gateway and your ISP's first router, detected automatically.
     #[arg(value_name = "TARGET")]
     targets: Vec<TargetSpec>,
 

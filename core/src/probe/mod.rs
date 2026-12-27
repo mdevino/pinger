@@ -13,9 +13,13 @@ mod icmp_unix;
 #[cfg(windows)]
 mod icmp_windows;
 mod tcp;
+#[cfg(target_os = "linux")]
+mod trace_linux;
 
 #[cfg(windows)]
 pub(crate) use icmp_windows::trace_hop;
+#[cfg(target_os = "linux")]
+pub(crate) use trace_linux::trace_hop;
 
 pub trait Prober: Send {
     /// Sends one probe and waits up to `timeout` for the answer.
@@ -35,7 +39,7 @@ pub fn create(target: &Target) -> Result<Box<dyn Prober>> {
 }
 
 #[cfg(unix)]
-fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
+pub(crate) fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
     Ok(Box::new(icmp_unix::IcmpProber::new(ip)?))
 }
 
@@ -45,6 +49,11 @@ pub(crate) fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn icmp(_ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
+pub(crate) fn icmp(_ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
     bail!("ICMP is not supported on this platform; use tcp:// targets")
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub(crate) fn trace_hop(_dest: std::net::Ipv4Addr, _ttl: u8, _timeout: Duration) -> Option<std::net::Ipv4Addr> {
+    None
 }
