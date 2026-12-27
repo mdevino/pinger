@@ -23,6 +23,8 @@ Start monitoring, and stop with Ctrl+C:
 ./pinger monitor
 ```
 
+It prints an address where you can watch the results live.
+
 The first run tries to find your router and your ISP, and saves the setup to `pinger.toml`.
 
 Create an HTML report of what it recorded:

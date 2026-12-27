@@ -3,6 +3,7 @@
 - [Collecting good evidence](#collecting-good-evidence)
 - [Targets](#targets)
 - [Settings](#settings)
+- [Dashboard](#dashboard)
 - [Report](#report)
 - [CSV files](#csv-files)
 - [Platform notes and troubleshooting](#platform-notes-and-troubleshooting)
@@ -68,6 +69,7 @@ threshold = 3
 out_dir = "pinger-data"
 summary_every = "1m"
 quiet = false
+dashboard = true
 
 [targets]
 gateway = "192.168.0.1"
@@ -108,6 +110,15 @@ These are the options of `pinger monitor`. All except `--duration` are saved in
 | `--summary-every` | `1m` | per-target summary in the terminal (`0` disables) |
 | `--duration` | until Ctrl+C | e.g. `24h`, `7d` |
 | `-q, --quiet` | | print only losses, outages and summaries |
+| `--no-dashboard` | | don't serve the live [dashboard](#dashboard) |
+
+## Dashboard
+
+While it runs, `pinger monitor` also serves a live page and prints its address, normally `http://127.0.0.1:7464`. If that
+port is taken, it uses another one. The page lists the targets with their latest latency, and a green circle, or a red
+one during an outage. Only your own computer can open it, and it stops when the monitor does.
+
+To turn it off, use `--no-dashboard` for one run, or set `dashboard = false` in `pinger.toml`, above `[targets]`.
 
 ## Report
 

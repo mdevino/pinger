@@ -3,6 +3,7 @@
 
 pub mod detect;
 pub mod icmp;
+pub mod live;
 pub mod outage;
 pub mod probe;
 pub mod recorder;

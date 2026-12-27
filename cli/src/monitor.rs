@@ -14,6 +14,7 @@ use pinger_core::target::{Target, TargetSpec};
 use pinger_core::util::format_duration;
 
 use crate::config::{self, Config};
+use crate::dashboard::Dashboard;
 use crate::duration::parse_duration;
 use crate::term::Printer;
 
@@ -56,6 +57,10 @@ pub struct MonitorArgs {
     /// Print only lost probes, outages and summaries (--quiet=false overrides pinger.toml)
     #[arg(short, long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     quiet: Option<bool>,
+
+    /// Don't serve the live dashboard, which only this computer can open
+    #[arg(long)]
+    no_dashboard: bool,
 }
 
 const DEFAULT_TARGETS: [&str; 2] = ["cloudflare=1.1.1.1", "google=8.8.8.8"];
@@ -72,6 +77,7 @@ struct Settings {
     out_dir: PathBuf,
     summary_every: Duration,
     quiet: bool,
+    dashboard: bool,
     /// Empty if neither the command line nor pinger.toml has any.
     targets: Vec<TargetSpec>,
     duration: Option<Duration>,
@@ -86,6 +92,7 @@ impl Settings {
             out_dir: args.out_dir.or(file.out_dir).unwrap_or_else(|| "pinger-data".into()),
             summary_every: args.summary_every.or(file.summary_every).unwrap_or(Duration::from_secs(60)),
             quiet: args.quiet.or(file.quiet).unwrap_or(false),
+            dashboard: !args.no_dashboard && file.dashboard.unwrap_or(true),
             targets: if args.targets.is_empty() { file.targets } else { args.targets },
             duration: args.duration,
         }
@@ -100,6 +107,7 @@ impl Settings {
             out_dir: Some(self.out_dir.clone()),
             summary_every: Some(self.summary_every),
             quiet: Some(self.quiet),
+            dashboard: Some(self.dashboard),
             targets: self.targets.clone(),
         }
     }
@@ -114,6 +122,7 @@ impl MonitorArgs {
             || self.out_dir.is_some()
             || self.summary_every.is_some()
             || self.quiet.is_some()
+            || self.no_dashboard
     }
 }
 
@@ -181,6 +190,17 @@ pub fn run(args: MonitorArgs) -> Result<()> {
         }
     }
     recorder.start(describe_run(&args, &targets))?;
+    let dashboard = args.dashboard.then(|| Dashboard::start(&targets)).and_then(|started| match started {
+        Ok(dashboard) => {
+            out.note(&format!("Dashboard: {}", dashboard.url));
+            Some(dashboard)
+        }
+        // Recording the results matters more than showing them.
+        Err(e) => {
+            out.note(&format!("Warning: could not start the dashboard: {e:#}"));
+            None
+        }
+    });
 
     let stop = StopSignal::new();
     {
@@ -218,7 +238,12 @@ pub fn run(args: MonitorArgs) -> Result<()> {
                 total[sample.target].add(&sample.outcome);
                 out.sample(&sample);
                 match recorder.record(&sample) {
-                    Ok(events) => events.iter().for_each(|e| out.event(e)),
+                    Ok(events) => {
+                        events.iter().for_each(|e| out.event(e));
+                        if let Some(dashboard) = &dashboard {
+                            dashboard.update(&sample, &events);
+                        }
+                    }
                     Err(e) => {
                         if result.is_ok() {
                             result = Err(e);

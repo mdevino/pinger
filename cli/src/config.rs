@@ -35,6 +35,7 @@ pub struct Config {
     #[serde(default, with = "duration_text")]
     pub summary_every: Option<Duration>,
     pub quiet: Option<bool>,
+    pub dashboard: Option<bool>,
     /// Last, because TOML tables come after plain values.
     #[serde(with = "target_table")]
     pub targets: Vec<TargetSpec>,
@@ -132,6 +133,7 @@ mod tests {
             out_dir: Some(r"C:\data\pinger".into()),
             summary_every: Some(Duration::ZERO),
             quiet: Some(true),
+            dashboard: Some(true),
             targets: specs.iter().map(|s| s.parse().unwrap()).collect(),
         };
         let dir = tempfile::tempdir().unwrap();

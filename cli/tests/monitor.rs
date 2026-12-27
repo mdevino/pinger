@@ -1,9 +1,10 @@
 //! End-to-end run of `pinger monitor` using TCP targets on localhost, so it
 //! needs neither ICMP permissions nor internet access.
 
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 fn rows(dir: &Path, prefix: &str) -> Vec<csv::StringRecord> {
     let mut paths: Vec<_> = std::fs::read_dir(dir)
@@ -107,12 +108,16 @@ fn first_run_saves_settings_and_later_runs_use_them() {
     assert!(ok, "{stderr}");
     assert!(stdout.contains("Settings saved to"), "{stdout}");
     let saved = std::fs::read_to_string(&config).unwrap();
-    assert!(!saved.contains("duration"), "{saved}");
+    assert!(!saved.contains("duration") && saved.contains("dashboard = true"), "{saved}");
 
     let (ok, stdout, stderr) = monitor(dir.path(), &[]);
     assert!(ok, "{stderr}");
     assert!(stdout.contains("every 200ms") && stdout.contains("Using settings from"), "{stdout}");
     assert!(rows(&dir.path().join("data"), "samples-").iter().all(|r| &r[1] == "first"));
+
+    let (ok, stdout, stderr) = monitor(dir.path(), &["--no-dashboard"]);
+    assert!(ok, "{stderr}");
+    assert!(!stdout.contains("Dashboard:") && stdout.contains("file not changed"), "{stdout}");
 
     let (ok, stdout, stderr) = monitor(dir.path(), &["-i", "250ms", &format!("other={address}")]);
     assert!(ok, "{stderr}");
@@ -123,4 +128,37 @@ fn first_run_saves_settings_and_later_runs_use_them() {
     std::fs::write(&config, format!("treshold = 5\n{saved}")).unwrap();
     let (ok, _, stderr) = monitor(dir.path(), &[]);
     assert!(!ok && stderr.contains("treshold"), "{stderr}");
+}
+
+#[test]
+fn dashboard_shows_live_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_pinger"))
+        .current_dir(dir.path())
+        .args(["monitor", "--interval", "200ms", "--duration", "3s"])
+        .arg(format!("web=tcp://{}", server.local_addr().unwrap()))
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Kept open until the end, so that the monitor can go on printing.
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines().map(Result::unwrap);
+    let address = lines.find_map(|l| l.split_once("Dashboard: http://").map(|(_, a)| a.to_owned())).unwrap();
+    lines.find(|l| l.contains("seq=2")).unwrap();
+
+    let get = |path: &str, host: &str| {
+        let mut stream = TcpStream::connect(&address).unwrap();
+        write!(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    };
+    assert!(get("/", &address).contains("<title>pinger</title>"));
+    let targets = get("/targets", &address);
+    assert!(targets.starts_with("HTTP/1.1 200") && targets.contains(r#""name":"web""#), "{targets}");
+    assert!(targets.contains(r#""status":"up""#), "{targets}");
+    assert!(get("/targets", "example.com").starts_with("HTTP/1.1 403"), "other host names are refused");
+
+    lines.for_each(drop);
+    assert!(child.wait().unwrap().success());
 }

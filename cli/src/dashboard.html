@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pinger</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --page: light-dark(#f9f9f9, #0b0b0b); --surface: light-dark(#fff, #191919);
+  --ink: light-dark(#191919, #efefef); --ink-2: light-dark(#666, #9c9c9c); --line: light-dark(#e7e7e7, #303030);
+  --up: light-dark(#1f9d55, #35c26f); --down: light-dark(#dc3c3d, #f05a5b); --waiting: #9c9c9c;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
+h1 { font-size: 24px; margin: 0 0 16px; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px 20px; }
+.panel.stale { opacity: .45; }
+.target { display: flex; align-items: center; gap: 14px; padding: 12px 0; }
+.target + .target { border-top: 1px solid var(--line); }
+.dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--waiting); }
+.up .dot { background: var(--up); }
+.down .dot { background: var(--down); }
+.who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.name { font-weight: 600; }
+.address { color: var(--ink-2); font-size: 13px; }
+.value { font-size: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.down .value { color: var(--down); font-weight: 600; }
+#lost { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--down); border-radius: 12px; }
+</style>
+</head>
+<body>
+<main>
+<h1>pinger</h1>
+<p id="lost" hidden><strong>No connection to pinger.</strong> Is the monitor still running?</p>
+<div class="panel" id="targets"></div>
+</main>
+<script>
+const panel = document.getElementById('targets');
+const lost = document.getElementById('lost');
+
+function element(className, ...children) {
+  const node = document.createElement('div');
+  node.className = className;
+  node.append(...children);
+  return node;
+}
+
+function duration(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
+}
+
+function value(target) {
+  if (target.status === 'down') return `Down ${duration(Date.now() - target.down_since)}`;
+  if (target.latency_ms !== null) return `${target.latency_ms.toFixed(1)} ms`;
+  return target.status === 'waiting' ? 'Waiting…' : 'No reply';
+}
+
+async function update() {
+  try {
+    const response = await fetch('targets', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    if (!response.ok) throw new Error(response.status);
+    const targets = await response.json();
+    panel.replaceChildren(...targets.map(t => element(`target ${t.status}`,
+      element('dot'),
+      element('who', element('name', t.name), element('address', t.address)),
+      element('value', value(t)))));
+    const down = targets.filter(t => t.status === 'down').length;
+    document.title = down ? `${down} down – pinger` : 'pinger';
+    lost.hidden = true;
+  } catch {
+    document.title = 'Not running – pinger';
+    lost.hidden = false;
+  }
+  panel.classList.toggle('stale', !lost.hidden);
+  setTimeout(update, 500);
+}
+update();
+</script>
+</body>
+</html>
