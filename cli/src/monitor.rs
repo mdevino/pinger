@@ -5,6 +5,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use pinger_core::detect::{self, Detected};
 use pinger_core::probe;
 use pinger_core::recorder::{EVENTS_PREFIX, Recorder, SAMPLES_PREFIX};
 use pinger_core::runner::{Schedule, StopSignal, spawn_probe_loop};
@@ -16,14 +17,15 @@ use crate::config::{self, Config};
 use crate::duration::parse_duration;
 use crate::term::Printer;
 
-/// The first run with explicit targets saves its settings to pinger.toml in the
+/// The first run saves its settings, with the given or detected targets, to pinger.toml in the
 /// current folder; after that, plain `pinger monitor` uses them. Options given
 /// while the file exists apply to that run only.
 #[derive(clap::Args, Debug)]
 pub struct MonitorArgs {
     /// Targets to probe: [NAME=]HOST for ICMP ping, or [NAME=]tcp://HOST:PORT for
     /// TCP connect time. Defaults to those in
-    /// pinger.toml, or cloudflare=1.1.1.1 and google=8.8.8.8 without that file.
+    /// pinger.toml. Without that file: cloudflare=1.1.1.1, google=8.8.8.8 and, on
+    /// Windows, your gateway and your ISP's first router, detected automatically.
     #[arg(value_name = "TARGET")]
     targets: Vec<TargetSpec>,
 
@@ -58,7 +60,7 @@ pub struct MonitorArgs {
 
 const DEFAULT_TARGETS: [&str; 2] = ["cloudflare=1.1.1.1", "google=8.8.8.8"];
 
-const DEFAULTS_TIP: &str = "Tip: also probe your router (e.g. gateway=192.168.0.1) and your ISP's first hop (the first public \
+const MANUAL_TIP: &str = "Tip: also probe your router (e.g. gateway=192.168.0.1) and your ISP's first hop (the first public \
      address in `tracert 1.1.1.1` / `traceroute 1.1.1.1`) to show where the failure happens. Run once with your own \
      targets to save them to pinger.toml.";
 
@@ -120,7 +122,7 @@ pub fn run(args: MonitorArgs) -> Result<()> {
     let file = Config::load(config_path)?;
     let has_file = file.is_some();
     let has_overrides = args.overrides_config();
-    let args = Settings::new(args, file.unwrap_or_default());
+    let mut args = Settings::new(args, file.unwrap_or_default());
 
     if args.interval < Duration::from_millis(100) {
         bail!("the interval must be at least 100ms");
@@ -129,12 +131,16 @@ pub fn run(args: MonitorArgs) -> Result<()> {
         bail!("the timeout must be greater than zero");
     }
 
-    let using_defaults = args.targets.is_empty();
-    let specs: Vec<TargetSpec> = if using_defaults {
-        DEFAULT_TARGETS.iter().map(|s| s.parse().expect("valid default target")).collect()
-    } else {
-        args.targets.clone()
-    };
+    let detected = args.targets.is_empty().then(|| {
+        if detect::SUPPORTED {
+            anstream::println!("Looking for your gateway and your ISP's first router (a few seconds, or over a minute if the connection is down)...");
+        }
+        detect::detect()
+    });
+    if let Some(detected) = &detected {
+        args.targets = automatic_targets(detected);
+    }
+    let specs = &args.targets;
     let mut names = HashSet::new();
     if let Some(dup) = specs.iter().find(|s| !names.insert(s.name.as_str())) {
         bail!("two targets are named '{}'; give them distinct names, e.g. a={} b=...", dup.name, dup.host);
@@ -156,9 +162,16 @@ pub fn run(args: MonitorArgs) -> Result<()> {
         let suffix =
             if has_overrides { ", with command-line changes for this run only (file not changed)" } else { "" };
         out.note(&format!("Using settings from {config_display}{suffix}"));
-    } else if using_defaults {
-        out.note(DEFAULTS_TIP);
+    } else if let Some(problem) = detected.as_ref().and_then(detection_problem) {
+        // Not saved, so that one bad moment doesn't lock in an incomplete setup.
+        out.note(&problem);
     } else {
+        if detected.is_some() {
+            out.note(
+                "The gateway and ISP addresses were detected automatically. If they look wrong (a VPN can cause \
+                 that), edit pinger.toml, or delete it to detect them again.",
+            );
+        }
         // Only now, when the targets are known to be usable.
         match args.to_config().save_new(config_path) {
             Ok(()) => {
@@ -235,6 +248,30 @@ pub fn run(args: MonitorArgs) -> Result<()> {
     result
 }
 
+/// The targets of a run without any on the command line or in pinger.toml.
+fn automatic_targets(detected: &Detected) -> Vec<TargetSpec> {
+    let found = [("gateway", detected.gateway), ("isp", detected.isp)];
+    let found = found.iter().filter_map(|(name, ip)| ip.map(|ip| format!("{name}={ip}")));
+    found.chain(DEFAULT_TARGETS.map(str::to_owned)).map(|spec| spec.parse().expect("valid automatic target")).collect()
+}
+
+/// What to tell the user if detection didn't find everything.
+fn detection_problem(detected: &Detected) -> Option<String> {
+    if !detect::SUPPORTED {
+        return Some(MANUAL_TIP.to_owned());
+    }
+    let missing = match (detected.gateway, detected.isp) {
+        (Some(_), Some(_)) => return None,
+        (None, Some(_)) => "your gateway",
+        (Some(_), None) => "your ISP's first router",
+        (None, None) => "your gateway or your ISP's first router",
+    };
+    Some(format!(
+        "Could not detect {missing}, so these settings were not saved; the next run will try again. The connection may be down or \
+         losing many packets right now.\n{MANUAL_TIP}"
+    ))
+}
+
 fn print_banner(out: &Printer, args: &Settings, targets: &[Target], recorder: &Recorder) {
     let mut lines = vec![format!(
         "pinger {} - probing {} target(s) every {} (timeout {}, outage after {} lost in a row)",
@@ -271,4 +308,27 @@ fn describe_run(args: &Settings, targets: &[Target]) -> String {
         args.threshold,
         targets.join(", "),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_targets_include_what_was_detected() {
+        let names = |d: &Detected| automatic_targets(d).into_iter().map(|t| t.name).collect::<Vec<_>>();
+        let all = Detected { gateway: Some([192, 168, 0, 1].into()), isp: Some([201, 17, 10, 9].into()) };
+        assert_eq!(names(&all), ["gateway", "isp", "cloudflare", "google"]);
+        assert_eq!(automatic_targets(&all)[1].host, "201.17.10.9");
+        assert_eq!(names(&Detected { isp: None, ..all }), ["gateway", "cloudflare", "google"]);
+        assert_eq!(names(&Detected::default()), ["cloudflare", "google"]);
+    }
+
+    #[test]
+    fn incomplete_detection_is_a_problem() {
+        let ip = Some([192, 168, 0, 1].into());
+        assert_eq!(detection_problem(&Detected { gateway: ip, isp: ip }).is_none(), detect::SUPPORTED);
+        assert!(detection_problem(&Detected { gateway: ip, isp: None }).is_some());
+        assert!(detection_problem(&Detected::default()).is_some());
+    }
 }

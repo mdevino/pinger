@@ -24,19 +24,24 @@ To cross-compile the Windows binary from Linux/WSL: `cargo xwin build --release 
 ## Usage
 
 ```sh
+pinger monitor
+```
+
+On Windows, the first run detects your router and your ISP's first router, adds `1.1.1.1` (Cloudflare's DNS) and `8.8.8.8` (Google's DNS), and saves
+the setup to `pinger.toml` in the current folder. Later runs in that folder continue with the same setup. If
+something can't be detected, it monitors the rest, saves nothing and tries again on the next run. This normally takes a few seconds, but during an outage it keeps
+trying for about a minute.
+
+On Linux there is no detection yet: without targets it probes only `1.1.1.1` and `8.8.8.8`, and saves nothing.
+
+To choose the targets yourself, give them on the first run, which saves them the same way:
+
+```sh
 pinger monitor gateway=192.168.0.1 isp=200.1.2.3 cloudflare=1.1.1.1 google=8.8.8.8
 ```
 
 Targets are `[NAME=]HOST` (ICMP ping) or `[NAME=]tcp://HOST:PORT` (TCP connect
-time, useful when ICMP is filtered or deprioritised). With no targets given,
-it probes `1.1.1.1` and `8.8.8.8`.
-
-The first run with targets saves its settings to `pinger.toml` in the current folder. From then on, this is
-enough to continue with the same setup:
-
-```sh
-pinger monitor
-```
+time, useful when ICMP is filtered or deprioritised).
 
 | Option | Default | |
 |---|---|---|
@@ -63,10 +68,12 @@ gateway = "192.168.0.1"
 cloudflare = "tcp://1.1.1.1:443"
 ```
 
-- To change the setup, edit `pinger.toml`, or delete it and run once with the new targets.
+- To change the setup, edit `pinger.toml`, or delete it and run again, with or without targets.
 - Options given while the file exists apply to that run only and don't change it. Targets on the command line
   replace the file's list; `--quiet=false` turns off a saved `quiet = true`.
-- `--duration` is never saved, and neither is a run without targets.
+- `--duration` is never saved.
+- Detected addresses are never updated on their own. Delete the file to detect them again, for example if your ISP
+  changes its network. Turn off any VPN first, or its network may be taken for your ISP's.
 - A mistake in the file is an error, so pinger never silently monitors the wrong thing.
 - `pinger report` doesn't read this file: if you changed `out_dir`, pass the folder to it.
 
@@ -142,4 +149,4 @@ figures stay defensible.
 ## Roadmap
 
 - Live dashboard on localhost, reusing the report page.
-- Automatic gateway detection, traceroute snapshot when an outage starts, IPv6 ICMP.
+- Gateway and ISP detection on Linux, traceroute snapshot when an outage starts, IPv6 ICMP.

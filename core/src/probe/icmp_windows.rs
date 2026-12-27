@@ -11,8 +11,9 @@ use anyhow::{Context, Result};
 use windows_sys::Win32::Foundation::{GetLastError, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     ICMP_ECHO_REPLY, IP_BAD_DESTINATION, IP_DEST_HOST_UNREACHABLE, IP_DEST_NET_UNREACHABLE, IP_DEST_PORT_UNREACHABLE,
-    IP_DEST_PROT_UNREACHABLE, IP_GENERAL_FAILURE, IP_HW_ERROR, IP_NO_RESOURCES, IP_PACKET_TOO_BIG, IP_REQ_TIMED_OUT,
-    IP_SUCCESS, IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    IP_DEST_PROT_UNREACHABLE, IP_GENERAL_FAILURE, IP_HW_ERROR, IP_NO_RESOURCES, IP_OPTION_INFORMATION,
+    IP_PACKET_TOO_BIG, IP_REQ_TIMED_OUT, IP_SUCCESS, IP_TTL_EXPIRED_REASSEM, IP_TTL_EXPIRED_TRANSIT, IcmpCloseHandle,
+    IcmpCreateFile, IcmpSendEcho,
 };
 
 use super::Prober;
@@ -42,37 +43,53 @@ impl IcmpProber {
         let bytes = size_of::<ICMP_ECHO_REPLY>() + PAYLOAD.len() + 8 + 64;
         Ok(Self { handle, dest: u32::from_ne_bytes(ip.octets()), reply: vec![0; bytes.div_ceil(8)] })
     }
-}
 
-impl Prober for IcmpProber {
-    // IcmpSendEcho is synchronous and matches replies itself, so `seq` is unused.
-    fn probe(&mut self, _seq: u16, timeout: Duration) -> Outcome {
+    /// Sends one ping, limited to `ttl` hops if given, and waits for the reply.
+    /// The error is an IP status or Win32 error code.
+    fn send(&mut self, ttl: Option<u8>, timeout: Duration) -> Result<&ICMP_ECHO_REPLY, u32> {
+        let options = ttl.map(|ttl| IP_OPTION_INFORMATION { Ttl: ttl, ..Default::default() });
         let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX).max(1);
         let reply_size = (self.reply.len() * 8) as u32;
-        let start = Instant::now();
         // SAFETY: the handle is open, the request buffer is valid for PAYLOAD.len()
-        // bytes and the reply buffer for reply_size bytes.
+        // bytes and the reply buffer for reply_size bytes. The options are null or
+        // point to a value that outlives the call.
         let count = unsafe {
             IcmpSendEcho(
                 self.handle,
                 self.dest,
                 PAYLOAD.as_ptr().cast(),
                 PAYLOAD.len() as u16,
-                ptr::null(),
+                options.as_ref().map_or(ptr::null(), ptr::from_ref),
                 self.reply.as_mut_ptr().cast(),
                 reply_size,
                 timeout_ms,
             )
         };
-        let rtt = start.elapsed();
         if count == 0 {
             // SAFETY: no preconditions.
-            return status_outcome(unsafe { GetLastError() }, rtt);
+            return Err(unsafe { GetLastError() });
         }
         // SAFETY: on success the buffer starts with an ICMP_ECHO_REPLY, and it is suitably aligned.
-        let reply = unsafe { &*self.reply.as_ptr().cast::<ICMP_ECHO_REPLY>() };
-        status_outcome(reply.Status, rtt)
+        Ok(unsafe { &*self.reply.as_ptr().cast::<ICMP_ECHO_REPLY>() })
     }
+}
+
+impl Prober for IcmpProber {
+    // IcmpSendEcho is synchronous and matches replies itself, so `seq` is unused.
+    fn probe(&mut self, _seq: u16, timeout: Duration) -> Outcome {
+        let start = Instant::now();
+        let result = self.send(None, timeout).map(|reply| reply.Status);
+        let rtt = start.elapsed();
+        status_outcome(result.unwrap_or_else(|error| error), rtt)
+    }
+}
+
+/// Finds the router `ttl` hops away on the route to `dest`. `None` if it stays
+/// silent or `dest` itself is that close.
+pub(crate) fn trace_hop(dest: Ipv4Addr, ttl: u8, timeout: Duration) -> Option<Ipv4Addr> {
+    let mut prober = IcmpProber::new(dest).ok()?;
+    let reply = prober.send(Some(ttl), timeout).ok()?;
+    (reply.Status == IP_TTL_EXPIRED_TRANSIT).then(|| Ipv4Addr::from(reply.Address.to_ne_bytes()))
 }
 
 impl Drop for IcmpProber {

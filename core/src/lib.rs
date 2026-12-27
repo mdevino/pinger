@@ -1,6 +1,7 @@
 //! Core of pinger: probing targets, detecting outages and recording the
 //! evidence to CSV files. The CLI (and any future UI) is a thin layer on top.
 
+pub mod detect;
 pub mod icmp;
 pub mod outage;
 pub mod probe;

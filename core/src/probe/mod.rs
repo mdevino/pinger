@@ -14,6 +14,9 @@ mod icmp_unix;
 mod icmp_windows;
 mod tcp;
 
+#[cfg(windows)]
+pub(crate) use icmp_windows::trace_hop;
+
 pub trait Prober: Send {
     /// Sends one probe and waits up to `timeout` for the answer.
     fn probe(&mut self, seq: u16, timeout: Duration) -> Outcome;
@@ -37,7 +40,7 @@ fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
 }
 
 #[cfg(windows)]
-fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
+pub(crate) fn icmp(ip: std::net::Ipv4Addr) -> Result<Box<dyn Prober>> {
     Ok(Box::new(icmp_windows::IcmpProber::new(ip)?))
 }
 
