@@ -1,0 +1,23 @@
+[package]
+name = "pinger"
+description = "Long-running latency and packet-loss monitor that keeps evidence of connection problems"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "pinger"
+path = "src/main.rs"
+
+[dependencies]
+pinger-core.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+anstream = "0.6"
+anstyle = "1"
+clap = { version = "4.5", features = ["derive"] }
+ctrlc = { version = "3.4", features = ["termination"] }
+
+[dev-dependencies]
+csv.workspace = true
+tempfile = "3"
