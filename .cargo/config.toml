@@ -1,0 +1,6 @@
+# Link the C runtime statically on Windows so pinger.exe runs on machines
+# without the Visual C++ Redistributable (VCRUNTIME140.dll).
+# /IGNORE:4099 silences warnings about debug symbols (PDBs) for Microsoft's
+# static runtime, which Microsoft doesn't ship; the binary is unaffected.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/IGNORE:4099"]
