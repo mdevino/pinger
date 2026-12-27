@@ -142,12 +142,12 @@ mod tests {
 
     #[test]
     fn named_targets() {
-        assert_eq!(spec("gw=192.168.0.1").name, "gw");
-        assert_eq!(spec("gw=icmp://192.168.0.1").host, "192.168.0.1");
-        let tcp = spec("cf=tcp://1.1.1.1:443");
+        assert_eq!(spec("gateway=192.168.0.1").name, "gateway");
+        assert_eq!(spec("gateway=icmp://192.168.0.1").host, "192.168.0.1");
+        let tcp = spec("cloudflare=tcp://1.1.1.1:443");
         assert_eq!(
             (tcp.name.as_str(), tcp.host.as_str(), tcp.kind, tcp.port),
-            ("cf", "1.1.1.1", ProbeKind::Tcp, Some(443))
+            ("cloudflare", "1.1.1.1", ProbeKind::Tcp, Some(443))
         );
     }
 

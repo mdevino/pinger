@@ -238,7 +238,7 @@ mod tests {
     }
 
     fn recorder(dir: &Path) -> Recorder {
-        let target = "cf=1.1.1.1".parse::<crate::target::TargetSpec>().unwrap().resolve().unwrap();
+        let target = "cloudflare=1.1.1.1".parse::<crate::target::TargetSpec>().unwrap().resolve().unwrap();
         let schedule = Schedule { interval: Duration::from_secs(1), timeout: Duration::from_secs(1) };
         Recorder::new(dir, vec![target], schedule, 2).unwrap()
     }
@@ -262,8 +262,8 @@ mod tests {
         let samples = std::fs::read_to_string(r.samples.path_for(at(0).date_naive())).unwrap();
         let mut lines = samples.lines();
         assert_eq!(lines.next(), Some("timestamp,target,address,probe,seq,status,rtt_ms,error"));
-        assert!(lines.next().unwrap().ends_with(",cf,1.1.1.1,icmp,0,ok,12.0,"));
-        assert!(lines.next().unwrap().ends_with(",cf,1.1.1.1,icmp,1,timeout,,"));
+        assert!(lines.next().unwrap().ends_with(",cloudflare,1.1.1.1,icmp,0,ok,12.0,"));
+        assert!(lines.next().unwrap().ends_with(",cloudflare,1.1.1.1,icmp,1,timeout,,"));
     }
 
     #[test]

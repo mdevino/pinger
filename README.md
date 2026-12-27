@@ -5,9 +5,9 @@ timestamped evidence of intermittent connection problems that you can show to
 your ISP.
 
 ```
-2026-12-27 14:32:05.123  gw   192.168.0.1  seq=842      0.61 ms
-2026-12-27 14:32:05.123  isp  200.1.2.3    seq=842          timeout
-2026-12-27 14:32:05.123  cf   1.1.1.1      seq=842          timeout
+2026-12-27 14:32:05.123  gateway     192.168.0.1  seq=842      0.61 ms
+2026-12-27 14:32:05.123  isp         200.1.2.3    seq=842          timeout
+2026-12-27 14:32:05.123  cloudflare  1.1.1.1      seq=842          timeout
 2026-12-27 14:32:03.120  OUTAGE     isp (200.1.2.3): no replies since 14:32:03 (3 lost)
 ...
 2026-12-27 14:33:41.120  RECOVERED  isp (200.1.2.3): outage lasted 1m38s, 98 probes lost
@@ -24,7 +24,7 @@ To cross-compile the Windows binary from Linux/WSL: `cargo xwin build --release 
 ## Usage
 
 ```sh
-pinger monitor gw=192.168.0.1 isp=200.1.2.3 cf=1.1.1.1 google=8.8.8.8
+pinger monitor gateway=192.168.0.1 isp=200.1.2.3 cloudflare=1.1.1.1 google=8.8.8.8
 ```
 
 Targets are `[NAME=]HOST` (ICMP ping) or `[NAME=]tcp://HOST:PORT` (TCP connect
@@ -45,7 +45,7 @@ it probes `1.1.1.1` and `8.8.8.8`.
 
 Probe several hops at once so the data shows **where** the problem is:
 
-- **Your router** (`gw=192.168.0.1`): if this fails too, the problem is in your home network.
+- **Your router** (`gateway=192.168.0.1`): if this fails too, the problem is in your home network.
 - **The ISP's first hop**: the first public address in `tracert 1.1.1.1` (Windows) or
   `traceroute 1.1.1.1` (Linux).
 - **One or two public hosts** (`1.1.1.1`, `8.8.8.8`).

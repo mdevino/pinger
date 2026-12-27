@@ -172,7 +172,7 @@ fn print_banner(out: &Printer, args: &MonitorArgs, targets: &[Target], recorder:
     out.banner(&lines);
     if using_defaults {
         out.note(
-            "Tip: also probe your router (e.g. gw=192.168.0.1) and your ISP's first hop (the first public \
+            "Tip: also probe your router (e.g. gateway=192.168.0.1) and your ISP's first hop (the first public \
              address in `tracert 1.1.1.1` / `traceroute 1.1.1.1`) to show where the failure happens.",
         );
     }
