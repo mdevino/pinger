@@ -1,5 +1,6 @@
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -11,53 +12,121 @@ use pinger_core::stats::Stats;
 use pinger_core::target::{Target, TargetSpec};
 use pinger_core::util::format_duration;
 
+use crate::config::{self, Config};
 use crate::duration::parse_duration;
 use crate::term::Printer;
 
+/// The first run with explicit targets saves its settings to pinger.toml in the
+/// current folder; after that, plain `pinger monitor` uses them. Options given
+/// while the file exists apply to that run only.
 #[derive(clap::Args, Debug)]
 pub struct MonitorArgs {
     /// Targets to probe: [NAME=]HOST for ICMP ping, or [NAME=]tcp://HOST:PORT for
-    /// TCP connect time. Defaults to cloudflare=1.1.1.1 and google=8.8.8.8.
+    /// TCP connect time. Defaults to those in
+    /// pinger.toml, or cloudflare=1.1.1.1 and google=8.8.8.8 without that file.
     #[arg(value_name = "TARGET")]
     targets: Vec<TargetSpec>,
 
-    /// Time between probes of each target
-    #[arg(short, long, default_value = "1s", value_parser = parse_duration)]
-    interval: Duration,
+    /// Time between probes of each target [default: 1s]
+    #[arg(short, long, value_parser = parse_duration)]
+    interval: Option<Duration>,
 
-    /// How long to wait for each reply before counting it as lost
-    #[arg(short = 'w', long, default_value = "1s", value_parser = parse_duration)]
-    timeout: Duration,
+    /// How long to wait for each reply before counting it as lost [default: 1s]
+    #[arg(short = 'w', long, value_parser = parse_duration)]
+    timeout: Option<Duration>,
 
-    /// Consecutive lost probes that make an outage
-    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u32).range(1..))]
-    threshold: u32,
+    /// Consecutive lost probes that make an outage [default: 3]
+    #[arg(long)]
+    threshold: Option<NonZeroU32>,
 
-    /// Directory for the daily samples-*.csv and events-*.csv files
-    #[arg(short, long, default_value = "pinger-data")]
-    out_dir: PathBuf,
+    /// Directory for the daily samples-*.csv and events-*.csv files [default: pinger-data]
+    #[arg(short, long)]
+    out_dir: Option<PathBuf>,
 
-    /// How often to print a per-target summary (0 disables)
-    #[arg(long, default_value = "1m", value_parser = parse_duration)]
-    summary_every: Duration,
+    /// How often to print a per-target summary (0 disables) [default: 1m]
+    #[arg(long, value_parser = parse_duration)]
+    summary_every: Option<Duration>,
 
     /// Stop after this long (default: run until Ctrl+C)
     #[arg(long, value_parser = parse_duration)]
     duration: Option<Duration>,
 
-    /// Print only lost probes, outages and summaries
-    #[arg(short, long)]
-    quiet: bool,
+    /// Print only lost probes, outages and summaries (--quiet=false overrides pinger.toml)
+    #[arg(short, long, value_name = "BOOL", num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    quiet: Option<bool>,
 }
 
 const DEFAULT_TARGETS: [&str; 2] = ["cloudflare=1.1.1.1", "google=8.8.8.8"];
 
+const DEFAULTS_TIP: &str = "Tip: also probe your router (e.g. gateway=192.168.0.1) and your ISP's first hop (the first public \
+     address in `tracert 1.1.1.1` / `traceroute 1.1.1.1`) to show where the failure happens. Run once with your own \
+     targets to save them to pinger.toml.";
+
+/// What this run uses: command line first, then pinger.toml, then the defaults.
+struct Settings {
+    interval: Duration,
+    timeout: Duration,
+    threshold: NonZeroU32,
+    out_dir: PathBuf,
+    summary_every: Duration,
+    quiet: bool,
+    /// Empty if neither the command line nor pinger.toml has any.
+    targets: Vec<TargetSpec>,
+    duration: Option<Duration>,
+}
+
+impl Settings {
+    fn new(args: MonitorArgs, file: Config) -> Self {
+        Self {
+            interval: args.interval.or(file.interval).unwrap_or(Duration::from_secs(1)),
+            timeout: args.timeout.or(file.timeout).unwrap_or(Duration::from_secs(1)),
+            threshold: args.threshold.or(file.threshold).unwrap_or(const { NonZeroU32::new(3).unwrap() }),
+            out_dir: args.out_dir.or(file.out_dir).unwrap_or_else(|| "pinger-data".into()),
+            summary_every: args.summary_every.or(file.summary_every).unwrap_or(Duration::from_secs(60)),
+            quiet: args.quiet.or(file.quiet).unwrap_or(false),
+            targets: if args.targets.is_empty() { file.targets } else { args.targets },
+            duration: args.duration,
+        }
+    }
+
+    /// Everything but `duration`, so that a timed test doesn't limit every later run.
+    fn to_config(&self) -> Config {
+        Config {
+            interval: Some(self.interval),
+            timeout: Some(self.timeout),
+            threshold: Some(self.threshold),
+            out_dir: Some(self.out_dir.clone()),
+            summary_every: Some(self.summary_every),
+            quiet: Some(self.quiet),
+            targets: self.targets.clone(),
+        }
+    }
+}
+
+impl MonitorArgs {
+    fn overrides_config(&self) -> bool {
+        !self.targets.is_empty()
+            || self.interval.is_some()
+            || self.timeout.is_some()
+            || self.threshold.is_some()
+            || self.out_dir.is_some()
+            || self.summary_every.is_some()
+            || self.quiet.is_some()
+    }
+}
+
 pub fn run(args: MonitorArgs) -> Result<()> {
+    let config_path = Path::new(config::FILE_NAME);
+    let file = Config::load(config_path)?;
+    let has_file = file.is_some();
+    let has_overrides = args.overrides_config();
+    let args = Settings::new(args, file.unwrap_or_default());
+
     if args.interval < Duration::from_millis(100) {
-        bail!("--interval must be at least 100ms");
+        bail!("the interval must be at least 100ms");
     }
     if args.timeout.is_zero() {
-        bail!("--timeout must be greater than zero");
+        bail!("the timeout must be greater than zero");
     }
 
     let using_defaults = args.targets.is_empty();
@@ -78,9 +147,26 @@ pub fn run(args: MonitorArgs) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
 
     let schedule = Schedule { interval: args.interval, timeout: args.timeout };
-    let mut recorder = Recorder::new(&args.out_dir, targets.clone(), schedule, args.threshold)?;
+    let mut recorder = Recorder::new(&args.out_dir, targets.clone(), schedule, args.threshold.get())?;
     let out = Printer::new(&targets, args.quiet);
-    print_banner(&out, &args, &targets, &recorder, using_defaults);
+    print_banner(&out, &args, &targets, &recorder);
+    let config_display = std::path::absolute(config_path).unwrap_or_else(|_| config_path.to_owned());
+    let config_display = config_display.display();
+    if has_file {
+        let suffix =
+            if has_overrides { ", with command-line changes for this run only (file not changed)" } else { "" };
+        out.note(&format!("Using settings from {config_display}{suffix}"));
+    } else if using_defaults {
+        out.note(DEFAULTS_TIP);
+    } else {
+        // Only now, when the targets are known to be usable.
+        match args.to_config().save_new(config_path) {
+            Ok(()) => {
+                out.note(&format!("Settings saved to {config_display}; next time just run `pinger monitor` here."));
+            }
+            Err(e) => out.note(&format!("Warning: could not save settings to {config_display}: {e:#}")),
+        }
+    }
     recorder.start(describe_run(&args, &targets))?;
 
     let stop = StopSignal::new();
@@ -149,7 +235,7 @@ pub fn run(args: MonitorArgs) -> Result<()> {
     result
 }
 
-fn print_banner(out: &Printer, args: &MonitorArgs, targets: &[Target], recorder: &Recorder, using_defaults: bool) {
+fn print_banner(out: &Printer, args: &Settings, targets: &[Target], recorder: &Recorder) {
     let mut lines = vec![format!(
         "pinger {} - probing {} target(s) every {} (timeout {}, outage after {} lost in a row)",
         env!("CARGO_PKG_VERSION"),
@@ -170,16 +256,10 @@ fn print_banner(out: &Printer, args: &MonitorArgs, targets: &[Target], recorder:
     ));
     lines.push("Press Ctrl+C to stop.".into());
     out.banner(&lines);
-    if using_defaults {
-        out.note(
-            "Tip: also probe your router (e.g. gateway=192.168.0.1) and your ISP's first hop (the first public \
-             address in `tracert 1.1.1.1` / `traceroute 1.1.1.1`) to show where the failure happens.",
-        );
-    }
 }
 
 /// Stored with the `monitor_started` event so each data file explains how it was collected.
-fn describe_run(args: &MonitorArgs, targets: &[Target]) -> String {
+fn describe_run(args: &Settings, targets: &[Target]) -> String {
     let targets: Vec<String> = targets.iter().map(|t| format!("{}={} {}", t.name, t.kind, t.endpoint())).collect();
     format!(
         "pinger {} on {}/{}; interval {}; timeout {}; threshold {}; targets: {}",

@@ -31,6 +31,13 @@ Targets are `[NAME=]HOST` (ICMP ping) or `[NAME=]tcp://HOST:PORT` (TCP connect
 time, useful when ICMP is filtered or deprioritised). With no targets given,
 it probes `1.1.1.1` and `8.8.8.8`.
 
+The first run with targets saves its settings to `pinger.toml` in the current folder. From then on, this is
+enough to continue with the same setup:
+
+```sh
+pinger monitor
+```
+
 | Option | Default | |
 |---|---|---|
 | `-i, --interval` | `1s` | time between probes of each target |
@@ -40,6 +47,28 @@ it probes `1.1.1.1` and `8.8.8.8`.
 | `--summary-every` | `1m` | per-target summary in the terminal (`0` disables) |
 | `--duration` | until Ctrl+C | e.g. `24h`, `7d` |
 | `-q, --quiet` | | print only losses, outages and summaries |
+
+### Settings file
+
+```toml
+interval = "1s"
+timeout = "1s"
+threshold = 3
+out_dir = "pinger-data"
+summary_every = "1m"
+quiet = false
+
+[targets]
+gateway = "192.168.0.1"
+cloudflare = "tcp://1.1.1.1:443"
+```
+
+- To change the setup, edit `pinger.toml`, or delete it and run once with the new targets.
+- Options given while the file exists apply to that run only and don't change it. Targets on the command line
+  replace the file's list; `--quiet=false` turns off a saved `quiet = true`.
+- `--duration` is never saved, and neither is a run without targets.
+- A mistake in the file is an error, so pinger never silently monitors the wrong thing.
+- `pinger report` doesn't read this file: if you changed `out_dir`, pass the folder to it.
 
 ### Choosing targets
 

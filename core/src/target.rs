@@ -76,6 +76,15 @@ impl FromStr for TargetSpec {
 }
 
 impl TargetSpec {
+    /// The part after `NAME=`, in the form `from_str` accepts.
+    pub fn address(&self) -> String {
+        match self.port {
+            Some(port) if self.host.contains(':') => format!("tcp://[{}]:{port}", self.host),
+            Some(port) => format!("tcp://{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     /// Resolves the host once. Monitoring an IP keeps DNS problems from being
     /// mixed into the latency data.
     pub fn resolve(&self) -> Result<Target> {

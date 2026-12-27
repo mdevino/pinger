@@ -27,6 +27,7 @@ fn monitor_records_samples_and_outages() {
     let down_port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
 
     let output = Command::new(env!("CARGO_BIN_EXE_pinger"))
+        .current_dir(dir.path())
         .args(["monitor", "--interval", "200ms", "--timeout", "150ms", "--threshold", "2"])
         .args(["--duration", "1500ms", "--summary-every", "0", "--out-dir"])
         .arg(dir.path())
@@ -72,10 +73,54 @@ fn monitor_records_samples_and_outages() {
 
 #[test]
 fn rejects_duplicate_target_names() {
+    let dir = tempfile::tempdir().unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_pinger"))
+        .current_dir(dir.path())
         .args(["monitor", "--duration", "1s", "a=127.0.0.1", "a=127.0.0.2"])
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("two targets are named 'a'"));
+    assert!(!dir.path().join("pinger.toml").exists(), "a rejected command must not be saved");
+}
+
+/// Runs `pinger monitor` in `dir` for a moment and returns (success, stdout, stderr).
+fn monitor(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_pinger"))
+        .current_dir(dir)
+        .args(["monitor", "--duration", "300ms"])
+        .args(args)
+        .output()
+        .unwrap();
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    (output.status.success(), text(&output.stdout), text(&output.stderr))
+}
+
+#[test]
+fn first_run_saves_settings_and_later_runs_use_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("pinger.toml");
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("tcp://127.0.0.1:{}", server.local_addr().unwrap().port());
+
+    let (ok, stdout, stderr) = monitor(dir.path(), &["-i", "200ms", "-o", "data", &format!("first={address}")]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("Settings saved to"), "{stdout}");
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(!saved.contains("duration"), "{saved}");
+
+    let (ok, stdout, stderr) = monitor(dir.path(), &[]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("every 200ms") && stdout.contains("Using settings from"), "{stdout}");
+    assert!(rows(&dir.path().join("data"), "samples-").iter().all(|r| &r[1] == "first"));
+
+    let (ok, stdout, stderr) = monitor(dir.path(), &["-i", "250ms", &format!("other={address}")]);
+    assert!(ok, "{stderr}");
+    assert!(stdout.contains("every 250ms") && stdout.contains("file not changed"), "{stdout}");
+    assert!(stdout.contains("other") && !stdout.contains("first"), "{stdout}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), saved);
+
+    std::fs::write(&config, format!("treshold = 5\n{saved}")).unwrap();
+    let (ok, _, stderr) = monitor(dir.path(), &[]);
+    assert!(!ok && stderr.contains("treshold"), "{stderr}");
 }

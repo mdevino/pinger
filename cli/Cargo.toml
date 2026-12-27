@@ -17,6 +17,8 @@ anstream = "0.6"
 anstyle = "1"
 clap = { version = "4.5", features = ["derive"] }
 ctrlc = { version = "3.4", features = ["termination"] }
+serde.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 csv.workspace = true

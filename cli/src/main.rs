@@ -3,6 +3,7 @@ use std::process::ExitCode;
 use anstyle::{AnsiColor, Style};
 use clap::{Parser, Subcommand};
 
+mod config;
 mod duration;
 mod monitor;
 mod report;
