@@ -13,44 +13,87 @@
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
-h1 { font-size: 24px; margin: 0 0 16px; }
-.panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px 20px; }
+main { max-width: 960px; margin: 0 auto; padding: 32px 20px; }
+header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 0 0 16px; }
+h1 { font-size: 24px; margin: 0; }
+.ranges { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.ranges button { border: 0; padding: 6px 14px; background: var(--surface); color: var(--ink-2); font: inherit; font-size: 13px; cursor: pointer; }
+.ranges button[aria-pressed=true] { background: var(--line); color: var(--ink); font-weight: 600; }
+#custom { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: flex-end; margin: 0 0 16px; color: var(--ink-2); font-size: 13px; }
+#custom[hidden] { display: none; }
+#custom input, #custom button { padding: 5px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+#custom button { font-weight: 600; cursor: pointer; }
+#note { flex-basis: 100%; text-align: right; }
+#note:empty { display: none; }
+.panel { position: relative; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 4px 20px; }
 .panel.stale { opacity: .45; }
-.target { display: flex; align-items: center; gap: 14px; padding: 12px 0; }
+.row { display: grid; grid-template-columns: 12px 150px 1fr 110px; align-items: center; column-gap: 14px; padding: 12px 0; }
 .target + .target { border-top: 1px solid var(--line); }
-.dot { flex: none; width: 12px; height: 12px; border-radius: 50%; background: var(--waiting); }
+.dot { width: 12px; height: 12px; border-radius: 50%; background: var(--waiting); }
 .up .dot { background: var(--up); }
 .down .dot { background: var(--down); }
-.who { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.who { min-width: 0; overflow-wrap: anywhere; }
 .name { font-weight: 600; }
-.address { color: var(--ink-2); font-size: 13px; }
-.value { font-size: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.address, .share, .axis { color: var(--ink-2); font-size: 13px; }
+.result { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.value { font-size: 18px; }
 .down .value { color: var(--down); font-weight: 600; }
+.bar { display: block; width: 100%; height: 32px; cursor: crosshair; touch-action: pan-y; }
+.axis { padding: 0 0 8px; }
+.ticks { position: relative; grid-column: 3; height: 20px; }
+.ticks span { position: absolute; transform: translateX(-50%); font-variant-numeric: tabular-nums; }
+#tip { position: fixed; pointer-events: none; padding: 8px 12px; border-radius: 8px; background: var(--ink); color: var(--surface); font-size: 13px; white-space: pre-line; font-variant-numeric: tabular-nums; }
+@media (max-width: 640px) {
+  .row { grid-template-columns: 12px 1fr auto; }
+  .bar, .ticks { grid-column: 1 / -1; grid-row: 2; margin-top: 8px; }
+}
 #lost { margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--down); border-radius: 12px; }
 </style>
 </head>
 <body>
 <main>
+<header>
 <h1>pinger</h1>
+<div class="ranges" id="ranges"></div>
+</header>
+<form id="custom" hidden>
+<label>From <input type="datetime-local" id="from" required></label>
+<label>To <input type="datetime-local" id="to" required></label>
+<button>Show</button>
+<div id="note" role="status"></div>
+</form>
 <p id="lost" hidden><strong>No connection to pinger.</strong> Is the monitor still running?</p>
-<div class="panel" id="targets"></div>
+<div class="panel" id="panel"><div id="targets"></div><div class="row axis"><div class="ticks" id="ticks"></div></div></div>
 </main>
+<div id="tip" hidden></div>
 <script>
-const panel = document.getElementById('targets');
-const lost = document.getElementById('lost');
+const SECOND = 1000, MINUTE = 60 * SECOND, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const RANGES = [1, 6, 12, 24].map(hours => ({ label: `${hours}h`, length: hours * HOUR }));
+// The bars are cut into slots, so that short outages stay visible when a pixel covers minutes.
+const SLOTS = [1, 2, 5, 15, 30].map(n => n * SECOND)
+  .concat([1, 2, 3, 5, 10, 15, 30].map(n => n * MINUTE), [1, 2, 3, 6].map(n => n * HOUR));
+const TICKS = [1, 2, 5, 10, 15, 30].map(n => n * MINUTE)
+  .concat([1, 2, 4, 6, 12].map(n => n * HOUR), [1, 2, 7].map(n => n * DAY));
+const $ = id => document.getElementById(id);
+let range = RANGES[0], targets = [], recent = [], rows = [], updated = Date.now();
+// A chosen period: { custom: true, from, to, data }. `data` is only set if it goes back further than `recent`.
 
-function element(className, ...children) {
-  const node = document.createElement('div');
+function element(tag, className, ...children) {
+  const node = document.createElement(tag);
   node.className = className;
   node.append(...children);
   return node;
 }
 
 function duration(ms) {
-  const s = Math.max(0, Math.floor(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60);
+  const s = Math.max(0, Math.round(ms / 1000)), m = Math.floor(s / 60), h = Math.floor(m / 60);
   return h ? `${h}h ${m % 60}m` : m ? `${m}m ${s % 60}s` : `${s}s`;
 }
+
+const clock = (ms, seconds) =>
+  new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: seconds ? '2-digit' : undefined, hourCycle: 'h23' });
+const date = ms => new Date(ms).toLocaleDateString([], { month: 'short', day: 'numeric' });
+const isToday = ms => new Date(ms).toDateString() === new Date().toDateString();
 
 function value(target) {
   if (target.status === 'down') return `Down ${duration(Date.now() - target.down_since)}`;
@@ -58,26 +101,214 @@ function value(target) {
   return target.status === 'waiting' ? 'Waiting…' : 'No reply';
 }
 
-async function update() {
+/// How much of `from`..`to` the periods cover. Those without an end last until now.
+const covered = (periods, from, to) => periods.reduce(
+  (sum, [start, end]) => sum + Math.max(0, Math.min(end ?? updated, to) - Math.max(start, from)), 0);
+const within = (periods, from, to) => periods.filter(([start, end]) => start < to && (end ?? updated) > from);
+
+// Multiples of `step` in local time, so that days start at midnight.
+function roundDown(ms, step) {
+  const offset = new Date(ms).getTimezoneOffset() * MINUTE;
+  return Math.floor((ms - offset) / step) * step + offset;
+}
+
+// The period to draw, in slots that stay in place as time passes.
+function view() {
+  const length = range.custom ? range.to - range.from : range.length;
+  const slot = SLOTS.find(slot => length / slot <= 300) ?? SLOTS.at(-1);
+  const to = range.custom ? range.to : roundDown(updated, slot) + slot;
+  const from = range.custom ? range.from : to - length;
+  const first = roundDown(from, slot), count = Math.ceil((to - first) / slot);
+  const bounds = i => [Math.max(from, first + i * slot), Math.min(to, first + (i + 1) * slot)];
+  return { from, to, slot, first, count, bounds, length };
+}
+
+const historyOf = index => (range.data ?? recent)[index] ?? { monitored: [], outages: [] };
+
+function buildRows() {
+  rows = targets.map((target, index) => {
+    const bar = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    bar.setAttribute('class', 'bar');
+    bar.setAttribute('preserveAspectRatio', 'none');
+    bar.setAttribute('shape-rendering', 'crispEdges');
+    bar.setAttribute('role', 'img');
+    bar.onpointermove = bar.onpointerdown = event => showTip(event, bar, index);
+    bar.onpointerleave = () => $('tip').hidden = true;
+    const row = { bar, value: element('div', 'value'), share: element('div', 'share') };
+    row.node = element('div', 'row target', element('div', 'dot'),
+      element('div', 'who', element('div', 'name', target.name), element('div', 'address', target.address)),
+      bar, element('div', 'result', row.value, row.share));
+    return row;
+  });
+  $('targets').replaceChildren(...rows.map(row => row.node));
+}
+
+function drawBars() {
+  const { from, to, slot, first, count, bounds, length } = view();
+  rows.forEach(({ bar, share }, index) => {
+    const { monitored, outages } = historyOf(index);
+    const seen = within(monitored, from, to), down = within(outages, from, to);
+    let shapes = '';
+    for (let i = 0; i < count; i++) {
+      const [start, end] = bounds(i);
+      if (start > updated) break;
+      const downTime = covered(down, start, end);
+      let shape = 'y="14" height="4" fill="var(--line)"';
+      if (downTime > 0) {
+        // Against the time with data, so that an outage just before pinger stopped isn't paler.
+        const part = Math.min(1, downTime / Math.max(covered(seen, start, end), downTime));
+        shape = `y="0" height="32" fill="color-mix(in srgb, var(--down) ${Math.round(35 + 65 * part)}%, var(--surface))"`;
+      } else if (within(seen, start, end).length) {
+        shape = 'y="11" height="10" fill="var(--up)"';
+      }
+      shapes += `<rect x="${i}" width="1" ${shape}/>`;
+    }
+    bar.setAttribute('viewBox', `0 0 ${count} 32`);
+    bar.innerHTML = shapes;
+    const total = covered(seen, from, to), percent = total ? 100 * Math.min(1, covered(down, from, to) / total) : 0;
+    share.textContent = !total ? '' : percent === 0 ? '0% down' : percent < 0.1 ? '<0.1% down' : `${percent.toFixed(1)}% down`;
+    bar.setAttribute('aria-label', `${targets[index].name}, ${range.custom ? 'chosen period' : `last ${range.label}`}: ${share.textContent || 'no data'}`);
+  });
+
+  const step = TICKS.find(step => length / step <= 6) ?? TICKS.at(-1), ticks = [];
+  for (let t = roundDown(from, step) + step; t < to; t += step) {
+    const position = 100 * (t - first) / (count * slot);
+    if (position < 4 || position > 96) continue;
+    const tick = element('span', '', step >= DAY || (length > DAY && clock(t) === '00:00') ? date(t) : clock(t));
+    tick.style.left = `${position}%`;
+    ticks.push(tick);
+  }
+  $('ticks').replaceChildren(...ticks);
+}
+
+function showTip(event, bar, index) {
+  const box = bar.getBoundingClientRect(), { slot, count, bounds } = view();
+  const position = Math.floor((event.clientX - box.left) / box.width * count);
+  const [start, end] = bounds(Math.max(0, Math.min(count - 1, position)));
+  const { monitored, outages } = historyOf(index);
+  const down = within(outages, start, end);
+  const day = isToday(start) ? '' : `${date(start)} `;
+  const lines = [`${targets[index].name}, ${day}${clock(start, slot < MINUTE)} – ${clock(end, slot < MINUTE)}`];
+  if (down.length > 4) {
+    lines.push(`${down.length} outages, down for ${duration(covered(down, start, end))}`);
+  } else if (down.length) {
+    lines.push(...down.map(([from, until]) => until === null
+      ? `Down since ${clock(from, true)} (${duration(Date.now() - from)})`
+      : `Down ${clock(from, true)} – ${clock(until, true)} (${duration(until - from)})`));
+  } else {
+    lines.push(within(monitored, start, end).length ? 'Online' : 'No data');
+  }
+  const tip = $('tip');
+  tip.textContent = lines.join('\n');
+  tip.hidden = false;
+  tip.style.left = `${Math.max(8, Math.min(event.clientX - tip.offsetWidth / 2, innerWidth - tip.offsetWidth - 8))}px`;
+  tip.style.top = `${box.top - tip.offsetHeight - 8 < 0 ? box.bottom + 8 : box.top - tip.offsetHeight - 8}px`;
+}
+
+async function get(path, timeout = 5000) {
+  const response = await fetch(path, { cache: 'no-store', signal: AbortSignal.timeout(timeout) });
+  if (!response.ok) throw new Error(await response.text());
+  return response.json();
+}
+
+async function updateTargets() {
   try {
-    const response = await fetch('targets', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-    if (!response.ok) throw new Error(response.status);
-    const targets = await response.json();
-    panel.replaceChildren(...targets.map(t => element(`target ${t.status}`,
-      element('dot'),
-      element('who', element('name', t.name), element('address', t.address)),
-      element('value', value(t)))));
+    const latest = await get('targets');
+    const same = latest.length === targets.length
+      && latest.every((t, i) => t.name === targets[i].name && t.address === targets[i].address);
+    targets = latest;
+    if (!same) {
+      recent = [];
+      buildRows();
+      drawBars();
+    }
+    targets.forEach((target, i) => {
+      rows[i].node.className = `row target ${target.status}`;
+      rows[i].value.textContent = value(target);
+    });
     const down = targets.filter(t => t.status === 'down').length;
     document.title = down ? `${down} down – pinger` : 'pinger';
-    lost.hidden = true;
+    $('lost').hidden = true;
   } catch {
     document.title = 'Not running – pinger';
-    lost.hidden = false;
+    $('lost').hidden = false;
   }
-  panel.classList.toggle('stale', !lost.hidden);
-  setTimeout(update, 500);
+  $('panel').classList.toggle('stale', !$('lost').hidden);
+  setTimeout(updateTargets, 500);
 }
-update();
+
+async function updateHistory() {
+  try {
+    recent = await get('history');
+    updated = Date.now();
+    drawBars();
+  } catch {
+    // updateTargets shows that the connection is lost.
+  }
+  setTimeout(updateHistory, 2000);
+}
+
+function selectRange(selected) {
+  range = selected;
+  $('tip').hidden = true;
+  $('custom').hidden = !range.custom;
+  const button = (label, pressed, onclick) => {
+    const node = element('button', '', label);
+    node.setAttribute('aria-pressed', pressed);
+    node.onclick = onclick;
+    return node;
+  };
+  $('ranges').replaceChildren(
+    ...RANGES.map(r => button(r.label, r === range, () => selectRange(r))),
+    button('Custom', !!range.custom, openCustom));
+  drawBars();
+}
+
+// Starts with the period on screen.
+function openCustom() {
+  if (range.custom) return;
+  const { from } = view();
+  const local = ms => new Date(ms - new Date(ms).getTimezoneOffset() * MINUTE).toISOString().slice(0, 16);
+  $('from').value = local(from);
+  $('to').value = local(updated + MINUTE);
+  showCustom();
+}
+
+function showCustom() {
+  const from = new Date($('from').value).getTime(), to = new Date($('to').value).getTime();
+  const valid = from < to && to - from <= 31 * DAY;
+  $('note').textContent = valid ? '' : from < to ? 'Choose at most 31 days.' : '"From" must be before "To".';
+  if (!valid) return;
+  const old = from < Date.now() - DAY;
+  selectRange({ custom: true, from, to, data: old ? [] : undefined });
+  if (old) {
+    $('note').textContent = 'Loading…';
+    loadCustom(range);
+  }
+}
+
+async function loadCustom(selected) {
+  try {
+    const data = await get(`history?from=${selected.from}&to=${selected.to}`, 120000);
+    if (range !== selected) return;
+    selected.data = data;
+    $('note').textContent = '';
+    drawBars();
+  } catch (error) {
+    if (range === selected) $('note').textContent = `Could not load this period: ${error.message}`;
+  }
+  // The files still grow while the period includes now.
+  if (selected.to > Date.now()) setTimeout(() => range === selected && loadCustom(selected), MINUTE);
+}
+
+$('custom').onsubmit = event => {
+  event.preventDefault();
+  showCustom();
+};
+
+selectRange(range);
+updateTargets();
+updateHistory();
 </script>
 </body>
 </html>

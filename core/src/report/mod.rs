@@ -75,6 +75,8 @@ mod tests {
         assert!(!internet.open_ended);
 
         assert_eq!(a.gaps.len(), 1, "the sleep gap is found and not counted as an outage");
+        let monitored: Vec<i64> = ds.monitored[0].iter().map(|(start, end)| (end - start) / 1000).collect();
+        assert_eq!(monitored, [399, 99], "the sleep gap splits the monitored time");
         assert_eq!(a.summaries[0].sent, 500);
         assert_eq!(a.summaries[0].lost, 20);
         assert_eq!(a.internet_targets, [1, 2]);

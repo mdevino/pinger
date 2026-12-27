@@ -115,8 +115,16 @@ These are the options of `pinger monitor`. All except `--duration` are saved in
 ## Dashboard
 
 While it runs, `pinger monitor` also serves a live page and prints its address, normally `http://127.0.0.1:7464`. If that
-port is taken, it uses another one. The page lists the targets with their latest latency, and a green circle, or a red
-one during an outage. Only your own computer can open it, and it stops when the monitor does.
+port is taken, it uses another one. Only your own computer can open it, and it stops when the monitor does.
+
+The page lists the targets with their latest latency, and a green circle, or a red one during an outage. The bar next to
+each target shows the last 1, 6, 12 or 24 hours, or a period of up to 31 days that you choose with "Custom":
+
+- thin green: online;
+- tall red: down, in a stronger red the longer it was down in that part of the bar;
+- thin grey: no data, because pinger wasn't running or the computer was asleep.
+
+Move over the bar to see the exact times. After a restart, the history is read from the CSV files.
 
 To turn it off, use `--no-dashboard` for one run, or set `dashboard = false` in `pinger.toml`, above `[targets]`.
 

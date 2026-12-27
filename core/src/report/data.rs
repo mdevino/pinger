@@ -1,6 +1,6 @@
 //! Loads the CSV files written by the monitor into per-minute buckets.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 
@@ -78,6 +78,8 @@ pub struct Dataset {
     pub minutes: Vec<BTreeMap<i64, Bucket>>,
     /// Per target: times of the lost probes, in order.
     pub losses: Vec<Vec<i64>>,
+    /// Per target: periods from the first to the last sample without a restart or gap in between.
+    pub monitored: Vec<Vec<(i64, i64)>>,
     pub outages: Vec<Outage>,
     pub sessions: Vec<Session>,
     /// First and last sample, Unix ms.
@@ -169,6 +171,9 @@ struct Builder {
     index: HashMap<(String, String), usize>,
     minutes: Vec<BTreeMap<i64, Bucket>>,
     losses: Vec<Vec<i64>>,
+    monitored: Vec<Vec<(i64, i64)>>,
+    /// Times of the last samples before a gap.
+    gaps: HashSet<i64>,
     /// Last sample per target and session (see `session_at`).
     last_seen: HashMap<(usize, usize), i64>,
     first: Option<i64>,
@@ -198,6 +203,7 @@ impl Builder {
         });
         self.minutes.push(BTreeMap::new());
         self.losses.push(Vec::new());
+        self.monitored.push(Vec::new());
         self.index.insert(key, idx);
         idx
     }
@@ -229,8 +235,14 @@ impl Builder {
             if self.last.is_none_or(|(last, _)| ms >= last) {
                 self.last = Some((ms, *time.offset()));
             }
-            let last_seen = self.last_seen.entry((target, self.session_at(ms))).or_insert(ms);
+            let session = (target, self.session_at(ms));
+            let new_session = !self.last_seen.contains_key(&session);
+            let last_seen = self.last_seen.entry(session).or_insert(ms);
             *last_seen = ms.max(*last_seen);
+            match self.monitored[target].last_mut() {
+                Some((_, end)) if !new_session && ms >= *end && !self.gaps.contains(end) => *end = ms,
+                _ => self.monitored[target].push((ms, ms)),
+            }
         }
         Ok(())
     }
@@ -245,6 +257,9 @@ impl Builder {
             let ms = time.timestamp_millis();
             match row.event.as_str() {
                 "monitor_started" => self.sessions.push(Session { start: ms, details: row.details }),
+                "gap" => {
+                    self.gaps.insert(ms);
+                }
                 "outage_started" | "outage_ended" => self.outage_events.push((ms, row)),
                 _ => {}
             }
@@ -305,6 +320,7 @@ impl Builder {
             targets: self.targets,
             minutes: self.minutes,
             losses: self.losses,
+            monitored: self.monitored,
             outages: self.outages,
             sessions: self.sessions,
             first,

@@ -157,6 +157,13 @@ fn dashboard_shows_live_results() {
     let targets = get("/targets", &address);
     assert!(targets.starts_with("HTTP/1.1 200") && targets.contains(r#""name":"web""#), "{targets}");
     assert!(targets.contains(r#""status":"up""#), "{targets}");
+    let history = get("/history", &address);
+    assert!(history.contains(r#""monitored":[["#) && history.contains(r#""outages":[]"#), "{history}");
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_millis();
+    let period = get(&format!("/history?from={}&to={}", now - 60_000, now + 60_000), &address);
+    assert!(period.starts_with("HTTP/1.1 200") && period.contains(r#""monitored":[["#), "{period}");
+    assert!(get("/history?from=0&to=1", &address).contains("no samples-YYYY-MM-DD.csv files"));
+    assert!(get("/history?from=2&to=1", &address).starts_with("HTTP/1.1 400"));
     assert!(get("/targets", "example.com").starts_with("HTTP/1.1 403"), "other host names are refused");
 
     lines.for_each(drop);

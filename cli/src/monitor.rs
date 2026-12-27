@@ -190,17 +190,18 @@ pub fn run(args: MonitorArgs) -> Result<()> {
         }
     }
     recorder.start(describe_run(&args, &targets))?;
-    let dashboard = args.dashboard.then(|| Dashboard::start(&targets)).and_then(|started| match started {
-        Ok(dashboard) => {
-            out.note(&format!("Dashboard: {}", dashboard.url));
-            Some(dashboard)
-        }
-        // Recording the results matters more than showing them.
-        Err(e) => {
-            out.note(&format!("Warning: could not start the dashboard: {e:#}"));
-            None
-        }
-    });
+    let dashboard =
+        args.dashboard.then(|| Dashboard::start(&targets, args.out_dir.clone())).and_then(|started| match started {
+            Ok(dashboard) => {
+                out.note(&format!("Dashboard: {}", dashboard.url));
+                Some(dashboard)
+            }
+            // Recording the results matters more than showing them.
+            Err(e) => {
+                out.note(&format!("Warning: could not start the dashboard: {e:#}"));
+                None
+            }
+        });
 
     let stop = StopSignal::new();
     {
