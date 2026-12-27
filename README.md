@@ -53,6 +53,27 @@ Probe several hops at once so the data shows **where** the problem is:
 The pattern that points at the ISP is a router that stays clean while their hop
 and everything beyond it fail at the same moments.
 
+## Report
+
+```sh
+pinger report                      # reads pinger-data/, writes pinger-report.html
+pinger report pinger-data -o december.html --from 2026-12-01 --to 2026-12-31
+```
+
+The report is one self-contained HTML file: it loads nothing from the internet, works offline, and can be
+attached to an email or printed to PDF from the browser. It contains:
+
+- a plain-language summary and key figures (time monitored, internet outages, total and longest downtime, packet loss);
+- the outages, with overlapping outages of different targets grouped into one row and classified as
+  **internet connection** (every internet target down while the router answered), **home network** (the router
+  was down too) or **some targets only**;
+- latency and packet-loss charts per target over time, and packet loss by day and hour;
+- per-target statistics, an hourly data table, the monitoring settings and the periods without data.
+
+Targets with private addresses (e.g. `192.168.0.1`) count as the home network, all others as the internet.
+Headline loss figures use the internet target with the *lowest* loss, so a router that merely ignores some pings
+cannot inflate them.
+
 ## Output
 
 Each local day gets two CSV files, written and flushed line by line:
@@ -91,6 +112,5 @@ figures stay defensible.
 
 ## Roadmap
 
-- `pinger report`: a self-contained HTML report (charts, hourly loss and latency, outage list) to send to the ISP.
 - Live dashboard on localhost, reusing the report page.
 - Automatic gateway detection, traceroute snapshot when an outage starts, IPv6 ICMP.

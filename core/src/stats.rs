@@ -66,7 +66,7 @@ impl Stats {
 }
 
 /// Nearest-rank percentile of a sorted, non-empty slice.
-fn percentile(sorted: &[f64], p: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[f64], p: f64) -> f64 {
     let rank = (p / 100.0 * sorted.len() as f64).ceil() as usize;
     sorted[rank.clamp(1, sorted.len()) - 1]
 }

@@ -53,6 +53,21 @@ fn monitor_records_samples_and_outages() {
     let expected =
         [("monitor_started", ""), ("outage_started", "down"), ("outage_ended", "down"), ("monitor_stopped", "")];
     assert_eq!(events, expected.map(|(e, t)| (e.to_owned(), t.to_owned())));
+
+    let report = dir.path().join("report.html");
+    let output = Command::new(env!("CARGO_BIN_EXE_pinger"))
+        .args(["report", "--output"])
+        .arg(&report)
+        .arg(dir.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "stderr:\n{}", String::from_utf8_lossy(&output.stderr));
+    let html = std::fs::read_to_string(&report).unwrap();
+    assert!(html.contains("<h1>Connection quality report</h1>"));
+    assert!(
+        html.contains("1 interruption that affected only some targets"),
+        "both targets are local, so not an internet outage"
+    );
 }
 
 #[test]

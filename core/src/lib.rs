@@ -5,6 +5,7 @@ pub mod icmp;
 pub mod outage;
 pub mod probe;
 pub mod recorder;
+pub mod report;
 pub mod runner;
 pub mod sample;
 pub mod stats;
