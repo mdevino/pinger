@@ -44,7 +44,7 @@ impl Bucket {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutageEnd {
     Recovered,
-    /// Tracking stopped while the target was still down (monitor stopped, gap).
+    /// Tracking stopped while the target was still down (monitor stopped, closed or killed, gap).
     Interrupted(String),
     /// No end recorded: still going on, or its end lies outside the selected dates.
     Ongoing,
@@ -56,7 +56,6 @@ pub struct Outage {
     pub target: usize,
     pub start: i64,
     pub end: i64,
-    pub lost: u64,
     pub end_kind: OutageEnd,
 }
 
@@ -77,6 +76,8 @@ pub struct Dataset {
     pub targets: Vec<TargetInfo>,
     /// Per target: buckets keyed by minute (Unix ms / 60000).
     pub minutes: Vec<BTreeMap<i64, Bucket>>,
+    /// Per target: times of the lost probes, in order.
+    pub losses: Vec<Vec<i64>>,
     pub outages: Vec<Outage>,
     pub sessions: Vec<Session>,
     /// First and last sample, Unix ms.
@@ -91,6 +92,12 @@ pub struct Dataset {
 impl Dataset {
     pub fn time(&self, ms: i64) -> DateTime<FixedOffset> {
         DateTime::from_timestamp_millis(ms).unwrap_or_default().with_timezone(&self.offset)
+    }
+
+    /// Probes of `target` lost in `start..end`.
+    pub fn lost_between(&self, target: usize, start: i64, end: i64) -> u64 {
+        let losses = &self.losses[target];
+        (losses.partition_point(|&t| t < end) - losses.partition_point(|&t| t < start)) as u64
     }
 
     /// Whether `target` has any samples in the minutes spanning `start..=end`.
@@ -116,7 +123,6 @@ struct EventRow {
     target: String,
     address: String,
     duration_s: Option<f64>,
-    lost: Option<u64>,
     details: String,
 }
 
@@ -126,11 +132,13 @@ pub fn load(dir: &Path, range: DateRange) -> Result<Dataset> {
         bail!("no {SAMPLES_PREFIX}-YYYY-MM-DD.csv files for the selected dates in {}", dir.display());
     }
     let mut builder = Builder::default();
-    for path in &sample_files {
-        builder.read_samples(path)?;
-    }
+    // Events first: the samples are assigned to the sessions found there.
     for path in data_files(dir, EVENTS_PREFIX, range)? {
         builder.read_events(&path)?;
+    }
+    builder.sessions.sort_by_key(|s| s.start);
+    for path in &sample_files {
+        builder.read_samples(path)?;
     }
     builder.finish(sample_files.len())
 }
@@ -160,10 +168,13 @@ struct Builder {
     targets: Vec<TargetInfo>,
     index: HashMap<(String, String), usize>,
     minutes: Vec<BTreeMap<i64, Bucket>>,
-    last_seen: Vec<i64>,
+    losses: Vec<Vec<i64>>,
+    /// Last sample per target and session (see `session_at`).
+    last_seen: HashMap<(usize, usize), i64>,
     first: Option<i64>,
     last: Option<(i64, FixedOffset)>,
-    starts: Vec<(usize, i64, u64)>,
+    /// Outage events, kept until the samples have set the order of the targets.
+    outage_events: Vec<(i64, EventRow)>,
     outages: Vec<Outage>,
     sessions: Vec<Session>,
     skipped: u64,
@@ -186,9 +197,14 @@ impl Builder {
             local: is_local(address),
         });
         self.minutes.push(BTreeMap::new());
-        self.last_seen.push(i64::MIN);
+        self.losses.push(Vec::new());
         self.index.insert(key, idx);
         idx
+    }
+
+    /// Number of sessions started up to `ms`, which identifies the session `ms` belongs to.
+    fn session_at(&self, ms: i64) -> usize {
+        self.sessions.partition_point(|s| s.start <= ms)
     }
 
     fn read_samples(&mut self, path: &Path) -> Result<()> {
@@ -204,13 +220,17 @@ impl Builder {
             bucket.sent += 1;
             match (row.status.as_str(), row.rtt_ms) {
                 ("ok", Some(rtt)) => bucket.rtts.push(rtt as f32),
-                _ => bucket.lost += 1,
+                _ => {
+                    bucket.lost += 1;
+                    self.losses[target].push(ms);
+                }
             }
             self.first = Some(self.first.map_or(ms, |first| first.min(ms)));
             if self.last.is_none_or(|(last, _)| ms >= last) {
                 self.last = Some((ms, *time.offset()));
             }
-            self.last_seen[target] = self.last_seen[target].max(ms);
+            let last_seen = self.last_seen.entry((target, self.session_at(ms))).or_insert(ms);
+            *last_seen = ms.max(*last_seen);
         }
         Ok(())
     }
@@ -225,50 +245,66 @@ impl Builder {
             let ms = time.timestamp_millis();
             match row.event.as_str() {
                 "monitor_started" => self.sessions.push(Session { start: ms, details: row.details }),
-                "outage_started" => {
-                    let target = self.target(&row.target, &row.address, "");
-                    self.starts.push((target, ms, row.lost.unwrap_or(0)));
-                }
-                "outage_ended" => {
-                    let Some(duration_s) = row.duration_s else {
-                        self.skipped += 1;
-                        continue;
-                    };
-                    let target = self.target(&row.target, &row.address, "");
-                    self.outages.push(Outage {
-                        target,
-                        start: ms - (duration_s * 1000.0).round() as i64,
-                        end: ms,
-                        lost: row.lost.unwrap_or(0),
-                        end_kind: if row.details.is_empty() {
-                            OutageEnd::Recovered
-                        } else {
-                            OutageEnd::Interrupted(row.details)
-                        },
-                    });
-                }
+                "outage_started" | "outage_ended" => self.outage_events.push((ms, row)),
                 _ => {}
             }
         }
         Ok(())
     }
 
+    fn build_outages(&mut self) {
+        let mut starts = Vec::new();
+        for (ms, row) in std::mem::take(&mut self.outage_events) {
+            let target = self.target(&row.target, &row.address, "");
+            if row.event == "outage_started" {
+                starts.push((target, ms));
+                continue;
+            }
+            let Some(duration_s) = row.duration_s else {
+                self.skipped += 1;
+                continue;
+            };
+            self.outages.push(Outage {
+                target,
+                start: ms - (duration_s * 1000.0).round() as i64,
+                end: ms,
+                end_kind: if row.details.is_empty() {
+                    OutageEnd::Recovered
+                } else {
+                    OutageEnd::Interrupted(row.details)
+                },
+            });
+        }
+        for (target, start) in starts {
+            let ended = self.outages.iter_mut().find(|o| o.target == target && (o.start - start).abs() <= 1500);
+            if let Some(outage) = ended {
+                // The recorded time of the first lost probe; `end - duration_s` can be a millisecond off.
+                outage.start = start;
+                continue;
+            }
+            // Never past the session's last sample: if the monitor was killed, nobody saw what came next.
+            let session = self.session_at(start);
+            let end = self.last_seen.get(&(target, session)).map_or(start, |&last| last.max(start));
+            let end_kind = if session < self.sessions.len() {
+                OutageEnd::Interrupted("monitor ended unexpectedly".into())
+            } else {
+                OutageEnd::Ongoing
+            };
+            self.outages.push(Outage { target, start, end, end_kind });
+        }
+        self.outages.sort_by_key(|o| (o.start, o.target));
+    }
+
     fn finish(mut self, sample_files: usize) -> Result<Dataset> {
         let (Some(first), Some((last, offset))) = (self.first, self.last) else {
             bail!("the data files contain no valid samples");
         };
-        for (target, start, lost) in std::mem::take(&mut self.starts) {
-            let ended = self.outages.iter().any(|o| o.target == target && (o.start - start).abs() <= 1500);
-            if !ended {
-                let end = self.last_seen[target].max(start);
-                self.outages.push(Outage { target, start, end, lost, end_kind: OutageEnd::Ongoing });
-            }
-        }
-        self.outages.sort_by_key(|o| (o.start, o.target));
-        self.sessions.sort_by_key(|s| s.start);
+        self.build_outages();
+        self.losses.iter_mut().for_each(|l| l.sort_unstable());
         Ok(Dataset {
             targets: self.targets,
             minutes: self.minutes,
+            losses: self.losses,
             outages: self.outages,
             sessions: self.sessions,
             first,

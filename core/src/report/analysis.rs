@@ -7,9 +7,12 @@ use chrono::{NaiveDate, Timelike};
 use super::data::{Bucket, Dataset, MINUTE_MS, OutageEnd};
 use crate::stats::{RttSummary, percentile};
 
-/// Outages of different targets closer than this are one incident: each target
-/// detects the same failure a probe or two apart.
+/// Partial outages closer than this are one incident, and shorter ones at the edge of a full
+/// outage are part of it: each target detects the same failure a probe or two apart.
 const MERGE_SLACK_MS: i64 = 5_000;
+/// Targets are probed at the same moment, but their recorded times can differ by a millisecond or so.
+/// One failing just as another recovers is not a shared outage.
+const TIME_JITTER_MS: i64 = 50;
 /// Periods without any samples longer than this are listed as gaps.
 const MIN_GAP_MS: i64 = 5 * MINUTE_MS;
 
@@ -32,7 +35,7 @@ pub struct Incident {
     pub up: Vec<usize>,
     pub scope: Scope,
     pub lost: u64,
-    /// Some target's outage has no recorded end (ongoing, or interrupted).
+    /// The end was not observed (ongoing, or interrupted).
     pub open_ended: bool,
 }
 
@@ -151,45 +154,102 @@ pub fn rtt_summary(rtts: &[f64]) -> Option<RttSummary> {
     })
 }
 
+/// A period in which the same kind of outage was going on.
+struct Period {
+    start: i64,
+    end: i64,
+    /// Every internet target was down, for the whole period.
+    all_internet: bool,
+    /// Targets that were down at some point in it.
+    down: BTreeSet<usize>,
+    /// It ends where an outage without a recorded end does.
+    open_ended: bool,
+}
+
+/// Splits the recorded outages into periods in which all internet targets were down at the same
+/// time and periods in which only some targets were, so that a host that is down for longer than
+/// the others doesn't turn their short outage into a long one.
 fn incidents(ds: &Dataset) -> Vec<Incident> {
-    let mut groups: Vec<(i64, i64, Vec<usize>)> = Vec::new();
-    for (idx, outage) in ds.outages.iter().enumerate() {
-        match groups.last_mut() {
-            Some((_, end, members)) if outage.start <= *end + MERGE_SLACK_MS => {
-                *end = (*end).max(outage.end);
-                members.push(idx);
+    let mut merged: Vec<Period> = Vec::new();
+    let mut periods = periods(ds);
+    for period in &mut periods {
+        period.all_internet &= period.end - period.start > TIME_JITTER_MS;
+    }
+    for (idx, period) in periods.iter().enumerate() {
+        if !period.all_internet && period.end - period.start <= MERGE_SLACK_MS {
+            // Targets rarely fail and recover on the same probe: the edges of a full outage aren't incidents.
+            let after = idx.checked_sub(1).is_some_and(|i| periods[i].all_internet && periods[i].end == period.start);
+            let before = periods.get(idx + 1).is_some_and(|next| next.all_internet && next.start == period.end);
+            if after || before {
+                continue;
             }
-            _ => groups.push((outage.start, outage.end, vec![idx])),
+        }
+        match merged.last_mut() {
+            Some(last) if !last.all_internet && !period.all_internet && period.start <= last.end + MERGE_SLACK_MS => {
+                last.end = period.end;
+                last.open_ended = period.open_ended;
+                last.down.extend(&period.down);
+            }
+            _ => merged.push(Period { down: period.down.clone(), ..*period }),
         }
     }
 
-    groups
+    merged
         .into_iter()
-        .map(|(start, end, members)| {
-            let outages: Vec<_> = members.iter().map(|&i| &ds.outages[i]).collect();
-            let down: BTreeSet<usize> = outages.iter().map(|o| o.target).collect();
-            let present: Vec<usize> =
-                (0..ds.targets.len()).filter(|&t| down.contains(&t) || ds.has_data(t, start, end)).collect();
-            let up: Vec<usize> = present.iter().copied().filter(|t| !down.contains(t)).collect();
-            let internet: Vec<usize> = present.iter().copied().filter(|&t| !ds.targets[t].local).collect();
-            let all_internet_down = !internet.is_empty() && internet.iter().all(|t| down.contains(t));
-            let local_down = down.iter().any(|&t| ds.targets[t].local);
-            let scope = match (all_internet_down, local_down) {
+        .map(|Period { start, end, all_internet, down, open_ended }| {
+            let scope = match (all_internet, down.iter().any(|&t| ds.targets[t].local)) {
                 (true, false) => Scope::Internet,
                 (true, true) => Scope::HomeNetwork,
                 (false, _) => Scope::Partial,
             };
+            // An observed end is the first reply; an open one is the last lost probe, which counts too.
+            let lost_until = end + i64::from(open_ended);
             Incident {
                 start,
                 end,
-                down: down.into_iter().collect(),
-                up,
+                up: (0..ds.targets.len()).filter(|t| !down.contains(t) && ds.has_data(*t, start, end)).collect(),
                 scope,
-                lost: outages.iter().map(|o| o.lost).sum(),
-                open_ended: outages.iter().any(|o| o.end_kind != OutageEnd::Recovered),
+                lost: down.iter().map(|&t| ds.lost_between(t, start, lost_until)).sum(),
+                open_ended,
+                down: down.into_iter().collect(),
             }
         })
         .collect()
+}
+
+/// The time covered by outages, cut wherever "all internet targets are down" starts or stops being true.
+fn periods(ds: &Dataset) -> Vec<Period> {
+    // Per time: the outages that start and end there.
+    let mut changes: BTreeMap<i64, Vec<(usize, i32, bool)>> = BTreeMap::new();
+    for o in &ds.outages {
+        changes.entry(o.start).or_default().push((o.target, 1, false));
+        changes.entry(o.end).or_default().push((o.target, -1, o.end_kind != OutageEnd::Recovered));
+    }
+
+    let mut periods: Vec<Period> = Vec::new();
+    let mut active = vec![0; ds.targets.len()];
+    for ((&start, changed), (&end, next)) in changes.iter().zip(changes.iter().skip(1)) {
+        for &(target, change, _) in changed {
+            active[target] += change;
+        }
+        let down: BTreeSet<usize> = (0..active.len()).filter(|&t| active[t] > 0).collect();
+        if down.is_empty() {
+            continue;
+        }
+        let internet = |t: &usize| !ds.targets[*t].local;
+        let all_internet = down.iter().any(internet)
+            && (0..active.len()).filter(internet).all(|t| down.contains(&t) || !ds.has_data(t, start, end));
+        let open_ended = next.iter().any(|&(_, _, open)| open);
+        match periods.last_mut() {
+            Some(last) if last.end == start && last.all_internet == all_internet => {
+                last.end = end;
+                last.open_ended = open_ended;
+                last.down.extend(down);
+            }
+            _ => periods.push(Period { start, end, all_internet, down, open_ended }),
+        }
+    }
+    periods
 }
 
 /// Statistics of one target in one time bucket.

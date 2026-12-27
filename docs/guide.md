@@ -120,7 +120,7 @@ The report is one self-contained HTML file: it loads nothing from the internet, 
 attached to an email or printed to PDF from the browser. It contains:
 
 - a plain-language summary and key figures (time monitored, internet outages, total and longest downtime, packet loss);
-- the outages, with overlapping outages of different targets grouped into one row;
+- the outages, counting only the time when every internet target was down at once;
 - latency and packet-loss charts per target over time, and packet loss by day and hour;
 - per-target statistics, an hourly data table, the monitoring settings and the periods without data.
 
@@ -128,7 +128,7 @@ Each outage is classified as:
 
 - **internet connection**: every internet target was down while the router answered;
 - **home network**: the router was down too;
-- **some targets only**: the other targets kept answering.
+- **some targets only**: the other targets kept answering. These are listed separately and don't count as outages.
 
 Targets with private addresses (e.g. `192.168.0.1`) count as the home network, all others as the internet.
 Headline loss figures use the internet target with the *lowest* loss, so a router that merely ignores some pings

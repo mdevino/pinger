@@ -180,6 +180,11 @@ fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+/// What a router that kept answering shows. It answers on its home side, so its own internet side
+/// can't be ruled out.
+const BEYOND_ROUTER: &str = ", so the connection between this computer and the router was working. The problem was \
+     further along: the router's internet side, the modem, or the provider's network.";
+
 fn summary(out: &mut String, ds: &Dataset, a: &Analysis) {
     let internet: Vec<&Incident> = a.incidents_of(Scope::Internet).collect();
     let home = a.incidents_of(Scope::HomeNetwork).count();
@@ -228,14 +233,11 @@ fn summary(out: &mut String, ds: &Dataset, a: &Analysis) {
             if confirmed == internet.len() {
                 w!(
                     out,
-                    " During {} the router ({router}) kept answering, so the failures happened beyond the home network.",
+                    " During {} the router ({router}) kept answering{BEYOND_ROUTER}",
                     if internet.len() == 1 { "it" } else { "all of them" }
                 );
             } else if confirmed > 0 {
-                w!(
-                    out,
-                    " During {confirmed} of them the router ({router}) kept answering, so those failures happened beyond the home network."
-                );
+                w!(out, " During {confirmed} of them the router ({router}) kept answering{BEYOND_ROUTER}");
             }
         }
     }
@@ -367,8 +369,8 @@ fn incidents_section(out: &mut String, ds: &Dataset, a: &Analysis) {
     let partial: Vec<&Incident> = a.incidents_of(Scope::Partial).collect();
     out.push_str("<section>\n<h2>Outages</h2>\n");
     out.push_str(
-        "<p class=\"note\">Times when targets stopped answering. Outages of different targets that overlap are \
-         grouped into one row. <span class=\"swatch internet\"></span>Internet connection: every internet target was \
+        "<p class=\"note\">Times when targets stopped answering. Only the time when every internet target was \
+         unreachable at once counts as an outage; the rest is listed separately. <span class=\"swatch internet\"></span>Internet connection: every internet target was \
          unreachable while the router kept answering. <span class=\"swatch home\"></span>Home network: the router was \
          unreachable too.</p>\n",
     );
